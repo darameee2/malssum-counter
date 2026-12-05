@@ -2404,6 +2404,7 @@
   } catch (e) {}
 })();
 </script>
+
 <pre id="testlog" style="position:fixed;left:0;top:0;z-index:9999;background:#000;color:#7CFF9B;font-size:10px;line-height:1.35;max-height:100vh;overflow:auto;white-space:pre-wrap;padding:4px;margin:0;opacity:.93"></pre>
 <script>
 (function () {
@@ -2412,32 +2413,23 @@
   function T(m) { log.push(m); out.textContent = log.join('\n'); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function tabsEl() { return document.querySelector('#tabs'); }
+  function tabEls() { return Array.prototype.slice.call(tabsEl().querySelectorAll('.tab[data-id]')); }
+  function label(t) { return t ? t.textContent.trim() : '(none)'; }
   function names() { return Array.prototype.map.call(tabsEl().querySelectorAll('.tab'), function (t) { return t.textContent.trim(); }); }
-  function tabEl(name) {
-    return Array.prototype.filter.call(tabsEl().querySelectorAll('.tab[data-id]'), function (t) {
-      return t.textContent.trim().indexOf(name) === 0;
-    })[0];
-  }
   function center(el) { var r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
   function pe(type, target, x, y) {
     target.dispatchEvent(new PointerEvent(type, {
       bubbles: true, cancelable: true, composed: true,
       pointerId: 1, pointerType: 'touch', isPrimary: true,
-      clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1,
-      width: 1, height: 1
+      clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, width: 1, height: 1
     }));
   }
   function stored() {
     try {
       var raw = window.localStorage.getItem('malssum-counter-v1');
-      if (!raw) return null;
-      var d = JSON.parse(raw);
-      return { order: d.categories.map(function (c) { return c.name; }), active: d.activeCategoryId, ids: d.categories.map(function (c) { return c.id; }) };
-    } catch (e) { return 'ERR ' + e.message; }
-  }
-  function activeName() {
-    var a = tabsEl().querySelector('.tab.active');
-    return a ? a.textContent.trim() : '(none)';
+      var d = JSON.parse(raw || 'null');
+      return d ? d.categories.map(function (c) { return c.name; }).join(' > ') : null;
+    } catch (e) { return 'ERR'; }
   }
   function artifacts() {
     return 'ph=' + document.querySelectorAll('.tab-ph').length +
@@ -2445,68 +2437,63 @@
       ' dragging=' + document.querySelectorAll('.tab-dragging').length +
       ' bodyClass="' + document.body.className + '"';
   }
-  async function dragTab(from, toX, holdMs, steps) {
-    var el = tabEl(from);
-    if (!el) { T('!! 탭 없음: ' + from); return; }
+  async function dragByIndex(fromIdx, toX, holdMs) {
+    var list = tabEls();
+    var el = list[fromIdx];
+    if (!el) { T('!! 그 자리에 탭 없음'); return; }
     var c = center(el);
     pe('pointerdown', el, c.x, c.y);
     await sleep(holdMs);
     T('  hold ' + holdMs + 'ms → ' + artifacts());
-    var n = steps || 8;
-    for (var i = 1; i <= n; i++) {
-      pe('pointermove', document, c.x + (toX - c.x) * i / n, c.y);
-      await sleep(25);
-    }
+    for (var i = 1; i <= 8; i++) { pe('pointermove', document, c.x + (toX - c.x) * i / 8, c.y); await sleep(25); }
     pe('pointermove', document, toX, c.y);
-    await sleep(90);
-    T('  move 중간: ' + names().join(' | ') + ' / ' + artifacts());
+    await sleep(100);
+    T('  끌던 탭: ' + label(el) + ' / 자리표시자 index=' + (function () {
+      var ph = document.querySelector('.tab-ph');
+      return ph ? Array.prototype.indexOf.call(tabsEl().children, ph) : -1;
+    })());
     pe('pointerup', document, toX, c.y);
     await sleep(450);
-    T('  drop 후: ' + names().join(' | ') + ' / ' + artifacts());
+    T('  놓은 뒤: ' + names().join(' | ') + ' / ' + artifacts());
   }
   window.addEventListener('load', async function () {
     await sleep(300);
-    T('== 시작: ' + names().join(' | ') + ' (active: ' + activeName() + ')');
-    T('   저장값: ' + JSON.stringify(stored()));
+    T('시작: ' + names().join(' | '));
+    T('저장: ' + stored());
 
-    T('\n[1] 짧게 눌렀다 떼기 (드래그로 오인하지 않아야 함)');
-    var e1 = tabEl('수요말씀'); var c1 = center(e1);
+    T('\n[1] 짧게 눌렀다 떼기 (드래그 아님)');
+    var e1 = tabEls()[0]; var c1 = center(e1);
     pe('pointerdown', e1, c1.x, c1.y);
     await sleep(120);
     pe('pointerup', document, c1.x, c1.y);
     await sleep(350);
-    T('   ' + artifacts() + ' / 순서 ' + names().join(' | '));
+    T('  ' + artifacts() + ' / ' + names().join(' | '));
 
-    T('\n[2] 누르자마자 옆으로 밀기 (가로 스크롤 의도 → 드래그 포기)');
-    var e2 = tabEl('수요말씀'); var c2 = center(e2);
+    T('\n[2] 누르자마자 옆으로 밀기 (스크롤 의도 → 드래그 포기)');
+    var e2 = tabEls()[0]; var c2 = center(e2);
     pe('pointerdown', e2, c2.x, c2.y);
     await sleep(90);
     pe('pointermove', document, c2.x - 40, c2.y);
     await sleep(120);
     pe('pointermove', document, c2.x - 80, c2.y);
-    await sleep(260);
-    T('   ' + artifacts());
+    await sleep(300);
+    T('  ' + artifacts());
     pe('pointerup', document, c2.x - 80, c2.y);
     await sleep(300);
-    T('   ' + artifacts() + ' / 순서 ' + names().join(' | '));
+    T('  ' + names().join(' | '));
 
-    T('\n[3] 수요말씀을 길게 눌러 맨 앞으로');
-    var first = tabEl('주일말씀'); var cf = center(first);
-    await dragTab('수요말씀', cf.x - 24, 340);
-    T('   저장값: ' + JSON.stringify(stored()));
+    T('\n[3] 마지막 탭을 길게 눌러 맨 앞으로');
+    var firstC = center(tabEls()[0]);
+    await dragByIndex(tabEls().length - 1, firstC.x - 26, 340);
+    T('  저장: ' + stored());
 
-    T('\n[4] 주일말씀을 길게 눌러 맨 뒤로');
-    var last = null;
-    var cats = Array.prototype.filter.call(tabsEl().querySelectorAll('.tab[data-id]'), function () { return true; });
-    var addBtn = tabsEl().querySelector('.tab-add');
-    var ar = addBtn.getBoundingClientRect();
-    await dragTab('주일말씀', ar.right + 30, 340);
-    T('   저장값: ' + JSON.stringify(stored()));
+    T('\n[4] 맨 앞 탭을 길게 눌러 맨 뒤로');
+    var addR = tabsEl().querySelector('.tab-add').getBoundingClientRect();
+    await dragByIndex(0, addR.right + 40, 340);
+    T('  저장: ' + stored());
 
-    T('\n[5] 다시 새로고침하면 유지되는지는 새로 열어 확인');
-    T('   최종 순서: ' + names().join(' | '));
-    T('   active: ' + activeName());
-    T('\nDONE');
+    T('\nRESULT 최종: ' + names().join(' | '));
+    T('DONE');
     document.title = 'TEST DONE';
   });
 })();
