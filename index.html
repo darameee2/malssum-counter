@@ -1551,6 +1551,14 @@
     }
   }
 
+  // 창을 벗어나 포인터 이벤트가 끊겨도 탭이 떠 있는 채로 남지 않게 한다
+  function onTabDragBlur() {
+    if (!tabDrag) return;
+    suppressTabClick = true;
+    setTimeout(function () { suppressTabClick = false; }, 600);
+    settleTabDrag();
+  }
+
   // 잡은 탭을 화면 위로 띄우고, 제자리에는 빈자리(자리표시자)를 남긴다
   function liftTab(press) {
     clearTimeout(press.timer);
@@ -1574,6 +1582,9 @@
     el.classList.add('tab-fixed');
     el.classList.add('tab-dragging');
     document.body.appendChild(el);
+    // 창 밖에서 손을 떼도 포인터를 계속 받도록 붙잡아 둔다
+    try { el.setPointerCapture(press.pointerId); } catch (err) {}
+    window.addEventListener('blur', onTabDragBlur);
 
     tabDrag = {
       el: el, ph: ph, id: press.id, pointerId: press.pointerId,
@@ -1708,10 +1719,12 @@
 
   function finishTabDrop(d) {
     document.documentElement.removeEventListener('touchmove', blockTabTouchScroll);
+    window.removeEventListener('blur', onTabDragBlur);
     clearInterval(d.scrollTimer);
     var tabs = tabsBox();
     var el = d.el;
     var ph = d.ph;
+    try { el.releasePointerCapture(d.pointerId); } catch (err) {}
     if (tabs && ph && ph.parentNode) tabs.insertBefore(el, ph);
     if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
     el.classList.remove('tab-fixed');
