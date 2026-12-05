@@ -108,6 +108,30 @@
     width:42px;padding:0;justify-content:center;font-size:19px;font-weight:400;
     color:var(--muted);border-style:dashed;
   }
+  /* 탭을 길게 눌러 끌어 순서 바꾸기 */
+  .tab{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  .tab.tab-fixed{
+    position:fixed;left:0;top:0;margin:0;
+    z-index:70;pointer-events:none;
+    transform-origin:center center;
+    will-change:transform;
+  }
+  .tab.tab-dragging{
+    border-color:var(--accent);background:var(--card-2);color:var(--text);font-weight:800;
+    opacity:.99;
+    box-shadow:0 14px 30px rgba(0,0,0,.38), 0 3px 8px rgba(0,0,0,.2);
+  }
+  html[data-theme="light"] .tab.tab-dragging{
+    box-shadow:0 12px 26px rgba(96,76,44,.2), 0 3px 8px rgba(96,76,44,.12);
+  }
+  .tab-ph{
+    flex:none;border-radius:999px;
+    border:1.5px dashed var(--accent);
+    background:rgba(230,185,111,.09);
+    transition:border-color .2s ease, background .2s ease;
+  }
+  html[data-theme="light"] .tab-ph{background:rgba(176,117,32,.08)}
+  body.is-tab-dragging{-webkit-user-select:none;user-select:none;overflow-anchor:none}
   .summary{
     font-size:12.5px;color:var(--muted);padding:6px 2px 2px;
     display:flex;align-items:center;gap:6px;flex-wrap:wrap;
@@ -409,6 +433,27 @@
   .sheet-row:last-child{border-bottom:0}
   .row-sub{color:var(--muted);font-size:13.5px;font-weight:500;max-width:52%;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .sheet-sep{height:10px}
+  /* 카테고리 순서 목록 */
+  .ord-row{
+    display:flex;align-items:center;gap:10px;
+    padding:9px 2px;border-bottom:1px solid var(--line);
+  }
+  .ord-row:last-child{border-bottom:0}
+  .ord-no{
+    flex:none;width:22px;height:22px;border-radius:50%;
+    background:var(--card-2);color:var(--muted);
+    font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .ord-name{flex:1;min-width:0;font-size:15px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ord-move{display:flex;gap:6px;flex:none}
+  .ord-btn{
+    width:34px;height:34px;border-radius:10px;border:1px solid var(--line);
+    background:var(--card-2);color:var(--text);font-size:15px;font-weight:800;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .ord-btn:active{transform:scale(.94)}
+  .ord-btn:disabled{opacity:.3}
   .btn{
     border:0;border-radius:14px;padding:14px 18px;font-size:16px;font-weight:800;
     transition:transform .1s, opacity .15s;
@@ -771,6 +816,7 @@
 
   function renderTabs() {
     var el = $('#tabs');
+    var sc = el.scrollLeft;
     var html = state.categories.map(function (c) {
       var doneCount = c.items.filter(isDone).length;
       var badge = c.items.length
@@ -782,6 +828,7 @@
     }).join('');
     html += '<button class="tab tab-add" data-action="add-cat" aria-label="카테고리 추가">＋</button>';
     el.innerHTML = html;
+    if (sc) el.scrollLeft = sc;
   }
 
   function renderSummary() {
@@ -876,6 +923,7 @@
       '<div class="tip"><b>이렇게 쓰면 좋아요</b><br>' +
       '· 상단 탭을 눌러 카테고리를 바꾸고, <b>＋</b>로 새 카테고리를 만들어요.<br>' +
       '· 탭을 한 번 더 누르면 이름 바꾸기·삭제를 할 수 있어요.<br>' +
+      '· 탭을 길게 눌러 좌우로 끌면 탭 순서가 바뀌어요.<br>' +
       '· 동그라미를 터치할 때마다 한 번씩 채워지고, 다시 누르면 취소돼요.<br>' +
       '· 말씀마다 목표 횟수를 정할 수 있어요(기본 10회, 1~100회).<br>' +
       '· 목표를 다 채우면 <b>완료</b>로 옮겨져요.<br>' +
@@ -1413,6 +1461,290 @@
     });
   }
 
+  /* ---------- 카테고리 탭: 길게 눌러 끌어 순서 바꾸기 ---------- */
+  // 짧게 누르면 지금처럼 카테고리 전환, 길게(280ms) 누른 뒤 움직이면 순서 이동
+  var TAB_LONG_PRESS = 280;
+  var TAB_MOVE_SLOP = 8;
+  var tabPress = null;
+  var tabDrag = null;
+  var suppressTabClick = false;
+
+  function tabsBox() { return $('#tabs'); }
+
+  function translateXOf(el) {
+    var tr = window.getComputedStyle(el).transform;
+    if (!tr || tr === 'none') return 0;
+    if (tr.indexOf('matrix3d') === 0) {
+      var p3 = tr.slice(9, -1).split(',');
+      return parseFloat(p3[12]) || 0;
+    }
+    if (tr.indexOf('matrix') === 0) {
+      var p = tr.slice(7, -1).split(',');
+      return parseFloat(p[4]) || 0;
+    }
+    return 0;
+  }
+
+  function blockTabTouchScroll(e) {
+    if ((tabDrag || tabPress) && e.cancelable) e.preventDefault();
+  }
+
+  function detachTabPressListeners() {
+    document.removeEventListener('pointermove', onTabPressMove);
+    document.removeEventListener('pointerup', onTabPressEnd);
+    document.removeEventListener('pointercancel', onTabPressEnd);
+  }
+
+  function onTabPressDown(e) {
+    if (tabDrag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    var tab = e.target.closest ? e.target.closest('.tab') : null;
+    if (!tab || tab.classList.contains('tab-add') || !tab.dataset.id) return;
+    if (!tab.parentNode || tab.parentNode.id !== 'tabs') return;
+    cancelTabPress();
+    var press = {
+      el: tab, id: tab.dataset.id, pointerId: e.pointerId,
+      startX: e.clientX, startY: e.clientY, timer: null
+    };
+    tabPress = press;
+    press.timer = setTimeout(function () {
+      if (tabPress === press) liftTab(press);
+    }, TAB_LONG_PRESS);
+    document.addEventListener('pointermove', onTabPressMove, { passive: false });
+    document.addEventListener('pointerup', onTabPressEnd);
+    document.addEventListener('pointercancel', onTabPressEnd);
+  }
+
+  function cancelTabPress() {
+    if (tabPress) {
+      clearTimeout(tabPress.timer);
+      tabPress = null;
+    }
+    detachTabPressListeners();
+  }
+
+  function onTabPressMove(e) {
+    if (tabDrag) {
+      if (e.pointerId !== tabDrag.pointerId) return;
+      if (e.cancelable) e.preventDefault();
+      moveTabDrag(e.clientX);
+      return;
+    }
+    var p = tabPress;
+    if (!p) return;
+    // 누른 뒤 손가락이 먼저 움직이면 탭 바 스크롤로 보고 드래그를 포기한다
+    if (Math.abs(e.clientX - p.startX) > TAB_MOVE_SLOP || Math.abs(e.clientY - p.startY) > TAB_MOVE_SLOP) {
+      cancelTabPress();
+    }
+  }
+
+  function onTabPressEnd() {
+    var wasDragging = !!tabDrag;
+    if (tabPress && tabPress.timer) { clearTimeout(tabPress.timer); tabPress.timer = null; }
+    detachTabPressListeners();
+    tabPress = null;
+    if (wasDragging) {
+      // 드래그가 끝난 뒤 따라오는 click이 카테고리를 바꾸지 않게 잠시 막는다
+      suppressTabClick = true;
+      setTimeout(function () { suppressTabClick = false; }, 600);
+      settleTabDrag();
+    }
+  }
+
+  // 잡은 탭을 화면 위로 띄우고, 제자리에는 빈자리(자리표시자)를 남긴다
+  function liftTab(press) {
+    clearTimeout(press.timer);
+    press.timer = null;
+    var el = press.el;
+    if (!el || !el.parentNode) return;
+    var r = el.getBoundingClientRect();
+
+    var ph = document.createElement('span');
+    ph.className = 'tab-ph';
+    ph.style.width = r.width + 'px';
+    ph.style.height = r.height + 'px';
+    el.parentNode.insertBefore(ph, el);
+
+    el.style.left = r.left + 'px';
+    el.style.top = r.top + 'px';
+    el.style.width = r.width + 'px';
+    el.style.height = r.height + 'px';
+    el.style.transition = 'none';
+    el.style.transform = 'translate3d(' + (-r.width * 0.03) + 'px,' + (-r.height * 0.03) + 'px,0) scale(1.06)';
+    el.classList.add('tab-fixed');
+    el.classList.add('tab-dragging');
+    document.body.appendChild(el);
+
+    tabDrag = {
+      el: el, ph: ph, id: press.id, pointerId: press.pointerId,
+      startX: press.startX, lastX: press.startX, grabX: press.startX - r.left,
+      baseLeft: r.left, baseTop: r.top, width: r.width, height: r.height,
+      compX: -r.width * 0.03, compY: -r.height * 0.03, scrollTimer: null
+    };
+    document.body.classList.add('is-tab-dragging');
+    document.documentElement.addEventListener('touchmove', blockTabTouchScroll, { passive: false });
+    tabDrag.scrollTimer = setInterval(function () {
+      if (tabDrag) autoScrollTabs(tabDrag.lastX);
+    }, 80);
+    buzz(8);
+  }
+
+  function moveTabDrag(x) {
+    var d = tabDrag;
+    if (!d) return;
+    d.lastX = x;
+    var tx = x - d.startX;
+    d.el.style.transform = 'translate3d(' + (tx + d.compX) + 'px,' + d.compY + 'px,0) scale(1.06)';
+    maybeMoveTabPlaceholder(x - d.grabX + d.width / 2);
+    autoScrollTabs(x);
+  }
+
+  function tabPhIndex() {
+    var d = tabDrag;
+    if (!d || !d.ph || !d.ph.parentNode) return -1;
+    var cur = 0;
+    var n = d.ph.parentNode.firstElementChild;
+    while (n && n !== d.ph) {
+      if (n.classList && n.classList.contains('tab') && !n.classList.contains('tab-add') && n !== d.el) cur++;
+      n = n.nextElementSibling;
+    }
+    return cur;
+  }
+
+  // 자리가 바뀌는 탭들을 FLIP으로 스르륵 밀어 준다
+  function flipTabs(tabs, move) {
+    var els = Array.prototype.slice.call(tabs.querySelectorAll('.tab'));
+    var before = els.map(function (el) { return el.getBoundingClientRect().left; });
+    move();
+    var anim = [];
+    els.forEach(function (el, i) {
+      var d = before[i] - el.getBoundingClientRect().left;
+      var start = d + translateXOf(el);
+      clearTimeout(el._tabShift);
+      if (Math.abs(start) < 0.5) return;
+      el.style.transition = 'none';
+      el.style.transform = 'translate3d(' + start + 'px,0,0)';
+      anim.push(el);
+    });
+    if (!anim.length) return;
+    void tabs.offsetWidth;
+    anim.forEach(function (el) {
+      el.style.transition = 'transform 210ms cubic-bezier(0.22,1,0.36,1)';
+      el.style.transform = 'translate3d(0,0,0)';
+      el._tabShift = setTimeout(function () {
+        el.style.transition = '';
+        el.style.transform = '';
+      }, 250);
+    });
+  }
+
+  function maybeMoveTabPlaceholder(centerX) {
+    var d = tabDrag;
+    var tabs = tabsBox();
+    if (!d || !d.ph || !d.ph.parentNode || !tabs) return;
+    var cats = Array.prototype.slice.call(tabs.querySelectorAll('.tab:not(.tab-add)')).filter(function (t) {
+      return t !== d.el;
+    });
+    var idx = cats.length;
+    for (var i = 0; i < cats.length; i++) {
+      var r = cats[i].getBoundingClientRect();
+      var left = r.left - translateXOf(cats[i]);
+      if (centerX < left + r.width / 2) { idx = i; break; }
+    }
+    if (tabPhIndex() === idx) return;
+    flipTabs(tabs, function () {
+      var addBtn = tabs.querySelector('.tab-add');
+      if (idx >= cats.length) {
+        if (addBtn) tabs.insertBefore(d.ph, addBtn);
+        else tabs.appendChild(d.ph);
+      } else {
+        tabs.insertBefore(d.ph, cats[idx]);
+      }
+    });
+  }
+
+  function autoScrollTabs(x) {
+    var tabs = tabsBox();
+    if (!tabs) return;
+    var max = tabs.scrollWidth - tabs.clientWidth;
+    if (max <= 0) return;
+    var r = tabs.getBoundingClientRect();
+    var edge = 30;
+    var step = 0;
+    if (x < r.left + edge) step = -Math.min(14, 4 + (r.left + edge - x) / 3);
+    else if (x > r.right - edge) step = Math.min(14, 4 + (x - (r.right - edge)) / 3);
+    if (!step) return;
+    var before = tabs.scrollLeft;
+    var next = Math.max(0, Math.min(max, before + step));
+    if (next === before) return;
+    tabs.scrollLeft = next;
+    if (tabDrag && tabDrag.ph) {
+      maybeMoveTabPlaceholder(tabDrag.lastX - tabDrag.grabX + tabDrag.width / 2);
+    }
+  }
+
+  // 손을 떼면 새 자리로 스르륵 안착한 뒤 순서를 확정한다
+  function settleTabDrag() {
+    var d = tabDrag;
+    if (!d) return;
+    var el = d.el;
+    var ph = d.ph;
+    if (!ph || !ph.parentNode) { finishTabDrop(d); return; }
+    var pr = ph.getBoundingClientRect();
+    el.style.transition = 'transform 200ms cubic-bezier(0.22,1,0.36,1), box-shadow 200ms ease';
+    el.style.transform = 'translate3d(' + (pr.left - d.baseLeft) + 'px,' + (pr.top - d.baseTop) + 'px,0) scale(1)';
+    el.classList.remove('tab-dragging');
+    var done = false;
+    function onEnd(ev) { if (ev.target === el) finish(); }
+    function finish() {
+      if (done) return;
+      done = true;
+      el.removeEventListener('transitionend', onEnd);
+      finishTabDrop(d);
+    }
+    el.addEventListener('transitionend', onEnd);
+    setTimeout(finish, 240);
+  }
+
+  function finishTabDrop(d) {
+    document.documentElement.removeEventListener('touchmove', blockTabTouchScroll);
+    clearInterval(d.scrollTimer);
+    var tabs = tabsBox();
+    var el = d.el;
+    var ph = d.ph;
+    if (tabs && ph && ph.parentNode) tabs.insertBefore(el, ph);
+    if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
+    el.classList.remove('tab-fixed');
+    el.classList.remove('tab-dragging');
+    el.removeAttribute('style');
+    document.body.classList.remove('is-tab-dragging');
+    tabDrag = null;
+    commitTabOrder();
+    buzz(10);
+  }
+
+  // 화면에 보이는 탭 순서를 그대로 저장한다
+  function commitTabOrder() {
+    var tabs = tabsBox();
+    if (!tabs) return;
+    var ids = Array.prototype.map.call(tabs.querySelectorAll('.tab[data-id]'), function (t) { return t.dataset.id; });
+    if (!ids.length) return;
+    var byId = {};
+    state.categories.forEach(function (c) { byId[c.id] = c; });
+    var next = [];
+    ids.forEach(function (id) {
+      if (byId[id] && next.indexOf(byId[id]) === -1) next.push(byId[id]);
+    });
+    state.categories.forEach(function (c) {
+      if (next.indexOf(c) === -1) next.push(c);
+    });
+    var changed = next.some(function (c, i) { return c !== state.categories[i]; });
+    state.categories = next;
+    save();
+    renderTabs();
+    if (changed) showToast('탭 순서를 바꿨어요');
+  }
+
   /* ---------- 시트/모달 ---------- */
   function openSheet(html) {
     var toastRoot = $('#toastRoot');
@@ -1697,6 +2029,47 @@
     });
   }
 
+  function openCategoryOrder() {
+    function body() {
+      var rows = state.categories.map(function (c, i) {
+        return '<div class="ord-row">' +
+          '<span class="ord-no">' + (i + 1) + '</span>' +
+          '<span class="ord-name">' + esc(c.name) + '</span>' +
+          '<span class="ord-move">' +
+            '<button class="ord-btn" data-mv="-1" data-id="' + esc(c.id) + '"' +
+              (i === 0 ? ' disabled' : '') + ' aria-label="' + esc(c.name) + ' 앞으로">↑</button>' +
+            '<button class="ord-btn" data-mv="1" data-id="' + esc(c.id) + '"' +
+              (i === state.categories.length - 1 ? ' disabled' : '') + ' aria-label="' + esc(c.name) + ' 뒤로">↓</button>' +
+          '</span>' +
+        '</div>';
+      }).join('');
+      return '<div class="sheet-head"><h2>카테고리 순서</h2>' +
+        '<p>위에서부터 탭에 보이는 순서예요. 탭을 길게 눌러 끌어 옮겨도 돼요.</p></div>' +
+        '<div class="sheet-list">' + rows + '</div>' +
+        '<button class="btn ghost full" data-c="0">닫기</button>';
+    }
+    openSheet(body());
+    $('#sheet').onclick = function (e) {
+      var mv = e.target.closest('[data-mv]');
+      if (mv) {
+        var id = mv.dataset.id;
+        var dir = parseInt(mv.dataset.mv, 10) || 0;
+        var i = state.categories.findIndex(function (c) { return c.id === id; });
+        var j = i + dir;
+        if (i < 0 || j < 0 || j >= state.categories.length) return;
+        var tmp = state.categories[i];
+        state.categories[i] = state.categories[j];
+        state.categories[j] = tmp;
+        save();
+        renderTabs();
+        $('#sheet').innerHTML = body();
+        buzz(6);
+        return;
+      }
+      if (e.target.closest('[data-c="0"]')) closeSheet();
+    };
+  }
+
   function deleteCategory() {
     if (state.categories.length <= 1) {
       showToast('카테고리는 하나 이상 있어야 해요');
@@ -1736,6 +2109,7 @@
       '<button class="sheet-row" data-s="rename"><span>현재 카테고리 이름 바꾸기</span><span class="row-sub">' +
         esc(cat.name) + '</span></button>' +
       '<button class="sheet-row" data-s="addcat"><span>카테고리 추가</span><span class="row-sub">＋</span></button>' +
+      '<button class="sheet-row" data-s="order"><span>카테고리 순서 바꾸기</span><span class="row-sub">↔</span></button>' +
       '<button class="sheet-row" data-s="delcat"><span>현재 카테고리 삭제</span><span class="row-sub">' +
         cat.items.length + '개</span></button>' +
       '<div class="sheet-sep"></div>' +
@@ -1758,6 +2132,7 @@
         closeSheet();
       } else if (s === 'rename') { closeSheet(); renameCategory(); }
       else if (s === 'addcat') { closeSheet(); addCategory(); }
+      else if (s === 'order') { closeSheet(); openCategoryOrder(); }
       else if (s === 'delcat') { closeSheet(); deleteCategory(); }
       else if (s === 'export') { closeSheet(); exportFile(); }
       else if (s === 'copy') { closeSheet(); copyBackup(); }
@@ -1915,6 +2290,23 @@
     document.addEventListener('dragstart', function (e) {
       if (e.target.closest && e.target.closest('.drag-handle')) e.preventDefault();
     });
+    // 상단 카테고리 탭: 짧게 누르면 전환, 길게 누른 뒤 끌면 순서 이동
+    var tb = $('#tabs');
+    if (tb) {
+      tb.addEventListener('pointerdown', onTabPressDown);
+      tb.addEventListener('contextmenu', function (e) {
+        if (tabPress || tabDrag) e.preventDefault();
+      });
+    }
+    // 드래그가 끝난 직후의 click은 카테고리 전환으로 처리하지 않는다
+    document.addEventListener('click', function (e) {
+      if (!suppressTabClick) return;
+      var tab = e.target.closest ? e.target.closest('.tab') : null;
+      if (!tab) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }, true);
     $('#overlay').addEventListener('click', function (e) {
       if (e.target === $('#overlay')) closeSheet();
     });
